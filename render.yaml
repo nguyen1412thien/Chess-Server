@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: chess-server
+    runtime: node
+    region: singapore
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: MAX_ROOMS
+        value: "500"
+      - key: INITIAL_CLOCK_SECONDS
+        value: "600"
