@@ -47,19 +47,36 @@ export class RoomError extends Error {
 export class Room {
   constructor({
     code,
+    hostName,
     whiteName,
+    hostSide = 'white',
+    gameTimeSeconds,
+    moveTimeoutSeconds = 60,
     initialClockSeconds = 600,
     maxChatMessages = 100,
     now = Date.now()
   }) {
     this.id = crypto.randomUUID();
     this.code = code;
-    this.whiteName = sanitizePlayerName(whiteName, 'Kỳ thủ Trắng');
-    this.blackName = null;
-    this.whiteToken = createToken();
-    this.blackToken = null;
+    this.hostSide = hostSide === 'black' ? 'black' : 'white';
+    const resolvedHostName = hostName ?? whiteName;
+    if (this.hostSide === 'white') {
+      this.whiteName = sanitizePlayerName(resolvedHostName, 'Kỳ thủ Trắng');
+      this.whiteToken = createToken();
+      this.blackName = null;
+      this.blackToken = null;
+    } else {
+      this.whiteName = null;
+      this.whiteToken = null;
+      this.blackName = sanitizePlayerName(resolvedHostName, 'Kỳ thủ Đen');
+      this.blackToken = createToken();
+    }
 
-    this.initialClockMs = initialClockSeconds * 1000;
+    const resolvedGameTime = gameTimeSeconds ?? initialClockSeconds ?? 600;
+    this.gameTimeSeconds = resolvedGameTime;
+    this.moveTimeoutSeconds = moveTimeoutSeconds;
+    this.initialClockMs = resolvedGameTime * 1000;
+    this.moveTimeoutMs = moveTimeoutSeconds * 1000;
     this.whiteRemainingMs = this.initialClockMs;
     this.blackRemainingMs = this.initialClockMs;
     this.turnStartedAtMs = null;
@@ -81,7 +98,7 @@ export class Room {
 
   get status() {
     if (this.outcome) return 'finished';
-    if (!this.blackName) return 'waiting';
+    if (!this.whiteName || !this.blackName) return 'waiting';
     return 'playing';
   }
 
@@ -93,20 +110,31 @@ export class Room {
   }
 
   nameForSide(side) {
-    return side === 'white' ? this.whiteName : (this.blackName ?? 'Đối thủ');
+    return side === 'white' ? (this.whiteName ?? 'Đối thủ') : (this.blackName ?? 'Đối thủ');
   }
 
   join(playerName, now = Date.now()) {
-    if (this.blackName !== null) {
+    if (this.whiteName !== null && this.blackName !== null) {
       throw new RoomError('ROOM_FULL', 'Phòng đã đủ 2 người chơi.', 409);
     }
-    this.blackName = sanitizePlayerName(playerName, 'Kỳ thủ Đen');
-    this.blackToken = createToken();
+    let joinedSide;
+    let joinedToken;
+    if (this.whiteName === null) {
+      this.whiteName = sanitizePlayerName(playerName, 'Kỳ thủ Trắng');
+      this.whiteToken = createToken();
+      joinedSide = 'white';
+      joinedToken = this.whiteToken;
+    } else {
+      this.blackName = sanitizePlayerName(playerName, 'Kỳ thủ Đen');
+      this.blackToken = createToken();
+      joinedSide = 'black';
+      joinedToken = this.blackToken;
+    }
     this.turnStartedAtMs = now;
     this.lastActivityAtMs = now;
     return {
-      side: 'black',
-      token: this.blackToken
+      side: joinedSide,
+      token: joinedToken
     };
   }
 
@@ -117,9 +145,10 @@ export class Room {
   getClockSnapshot(now = Date.now()) {
     let whiteMs = this.whiteRemainingMs;
     let blackMs = this.blackRemainingMs;
+    const isPlaying = this.status === 'playing' && this.turnStartedAtMs !== null;
+    const elapsed = isPlaying ? Math.max(0, now - this.turnStartedAtMs) : 0;
 
-    if (this.status === 'playing' && this.turnStartedAtMs !== null) {
-      const elapsed = Math.max(0, now - this.turnStartedAtMs);
+    if (this.gameTimeSeconds > 0 && isPlaying) {
       if (this.turn === 'white') {
         whiteMs = Math.max(0, whiteMs - elapsed);
       } else {
@@ -127,16 +156,24 @@ export class Room {
       }
     }
 
+    let moveRemainingSeconds = null;
+    if (this.moveTimeoutSeconds > 0) {
+      moveRemainingSeconds = isPlaying
+        ? Math.ceil(Math.max(0, this.moveTimeoutMs - elapsed) / 1000)
+        : this.moveTimeoutSeconds;
+    }
+
     return {
       whiteMs,
       blackMs,
-      whiteRemainingSeconds: Math.ceil(whiteMs / 1000),
-      blackRemainingSeconds: Math.ceil(blackMs / 1000)
+      whiteRemainingSeconds: this.gameTimeSeconds === 0 ? null : Math.ceil(whiteMs / 1000),
+      blackRemainingSeconds: this.gameTimeSeconds === 0 ? null : Math.ceil(blackMs / 1000),
+      moveRemainingSeconds
     };
   }
 
   /**
-   * Checks whether the active player's clock has reached 0.
+   * Checks whether the active player's per-move or total clock has reached 0.
    * Returns true if the game just ended due to timeout.
    */
   checkTimeout(now = Date.now()) {
@@ -146,17 +183,31 @@ export class Room {
 
     const elapsed = Math.max(0, now - this.turnStartedAtMs);
     const activeTurn = this.turn;
+    const winner = activeTurn === 'white' ? 'black' : 'white';
 
-    if (activeTurn === 'white') {
-      if (this.whiteRemainingMs - elapsed <= 0) {
+    if (this.moveTimeoutSeconds > 0 && elapsed >= this.moveTimeoutMs) {
+      if (this.gameTimeSeconds > 0) {
+        if (activeTurn === 'white') {
+          this.whiteRemainingMs = Math.max(0, this.whiteRemainingMs - elapsed);
+        } else {
+          this.blackRemainingMs = Math.max(0, this.blackRemainingMs - elapsed);
+        }
+      }
+      this.turnStartedAtMs = null;
+      this.outcome = { type: 'timeout', winner };
+      this.lastActivityAtMs = now;
+      return true;
+    }
+
+    if (this.gameTimeSeconds > 0) {
+      if (activeTurn === 'white' && this.whiteRemainingMs - elapsed <= 0) {
         this.whiteRemainingMs = 0;
         this.turnStartedAtMs = null;
         this.outcome = { type: 'timeout', winner: 'black' };
         this.lastActivityAtMs = now;
         return true;
       }
-    } else {
-      if (this.blackRemainingMs - elapsed <= 0) {
+      if (activeTurn === 'black' && this.blackRemainingMs - elapsed <= 0) {
         this.blackRemainingMs = 0;
         this.turnStartedAtMs = null;
         this.outcome = { type: 'timeout', winner: 'white' };
@@ -210,7 +261,7 @@ export class Room {
     }
 
     // Commit elapsed clock for the player who just moved
-    if (this.turnStartedAtMs !== null) {
+    if (this.gameTimeSeconds > 0 && this.turnStartedAtMs !== null) {
       const elapsed = Math.max(0, now - this.turnStartedAtMs);
       if (side === 'white') {
         this.whiteRemainingMs = Math.max(0, this.whiteRemainingMs - elapsed);
@@ -269,11 +320,13 @@ export class Room {
 
     // Freeze remaining clock at resignation
     if (this.turnStartedAtMs !== null) {
-      const elapsed = Math.max(0, now - this.turnStartedAtMs);
-      if (this.turn === 'white') {
-        this.whiteRemainingMs = Math.max(0, this.whiteRemainingMs - elapsed);
-      } else {
-        this.blackRemainingMs = Math.max(0, this.blackRemainingMs - elapsed);
+      if (this.gameTimeSeconds > 0) {
+        const elapsed = Math.max(0, now - this.turnStartedAtMs);
+        if (this.turn === 'white') {
+          this.whiteRemainingMs = Math.max(0, this.whiteRemainingMs - elapsed);
+        } else {
+          this.blackRemainingMs = Math.max(0, this.blackRemainingMs - elapsed);
+        }
       }
       this.turnStartedAtMs = null;
     }
@@ -390,8 +443,11 @@ export class Room {
       inCheck: this.chess.inCheck(),
       moves: this.moves,
       outcome: this.outcome,
+      gameTimeSeconds: this.gameTimeSeconds,
+      moveTimeoutSeconds: this.moveTimeoutSeconds,
       whiteRemainingSeconds: clock.whiteRemainingSeconds,
       blackRemainingSeconds: clock.blackRemainingSeconds,
+      moveRemainingSeconds: clock.moveRemainingSeconds,
       turnStartedAtMs: this.turnStartedAtMs,
       serverTimeMs: now,
       chat: this.chat

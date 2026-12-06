@@ -2,6 +2,7 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import WebSocket from 'ws';
 import { createChessServer } from '../src/server.js';
+import { Room } from '../src/domain/Room.js';
 
 function connectWs(url) {
   return new Promise((resolve, reject) => {
@@ -245,5 +246,110 @@ describe('Chess-Server E2E', () => {
     assert.equal(resigned.outcome.type, 'resignation');
     assert.equal(resigned.outcome.winner, 'black');
     assert.ok(joined.playerToken);
+  });
+
+  it('supports custom gameTimeSeconds & moveTimeoutSeconds, unlimited (0), per-move timeout, and clock reset on rematch', async () => {
+    // Custom time control via HTTP
+    const createRes = await fetch(`${baseUrl}/api/rooms`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ playerName: 'T1', gameTimeSeconds: 300, moveTimeoutSeconds: 30 })
+    });
+    assert.equal(createRes.status, 201);
+    const customRoom = await createRes.json();
+    assert.equal(customRoom.gameTimeSeconds, 300);
+    assert.equal(customRoom.moveTimeoutSeconds, 30);
+    assert.equal(customRoom.whiteRemainingSeconds, 300);
+    assert.equal(customRoom.moveRemainingSeconds, 30);
+
+    // Reject invalid time control
+    const badRes = await fetch(`${baseUrl}/api/rooms`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ playerName: 'Bad', gameTimeSeconds: 999 })
+    });
+    assert.equal(badRes.status, 400);
+
+    // Unlimited room (0 / 0)
+    const unlimRes = await fetch(`${baseUrl}/api/rooms`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ playerName: 'U1', gameTimeSeconds: 0, moveTimeoutSeconds: 0 })
+    });
+    assert.equal(unlimRes.status, 201);
+    const unlimRoom = await unlimRes.json();
+    assert.equal(unlimRoom.gameTimeSeconds, 0);
+    assert.equal(unlimRoom.moveTimeoutSeconds, 0);
+    assert.equal(unlimRoom.whiteRemainingSeconds, null);
+    assert.equal(unlimRoom.blackRemainingSeconds, null);
+    assert.equal(unlimRoom.moveRemainingSeconds, null);
+
+    // Domain unit test: per-move timeout & rematch reset
+    const t0 = 1_000_000;
+    const room = new Room({
+      code: 'TEST01',
+      whiteName: 'W',
+      gameTimeSeconds: 300,
+      moveTimeoutSeconds: 15,
+      now: t0
+    });
+    const { token: blackToken } = room.join('B', t0);
+
+    // Make a move after 5s -> whiteRemainingMs = 295_000, moveRemainingSeconds resets to 15
+    room.makeMove(room.whiteToken, 'e2e4', t0 + 5_000);
+    const snapAfterMove = room.getClockSnapshot(t0 + 5_000);
+    assert.equal(snapAfterMove.whiteRemainingSeconds, 295);
+    assert.equal(snapAfterMove.moveRemainingSeconds, 15);
+
+    // Black exceeds 15s per-move timeout
+    const timedOut = room.checkTimeout(t0 + 20_500);
+    assert.equal(timedOut, true);
+    assert.deepEqual(room.outcome, { type: 'timeout', winner: 'white' });
+
+    // Rematch resets clocks to initial values
+    room.handleRematch(room.whiteToken, { action: 'offer', swapSides: false }, t0 + 21_000);
+    room.handleRematch(blackToken, { action: 'accept' }, t0 + 22_000);
+    const snapRematch = room.getClockSnapshot(t0 + 22_000);
+    assert.equal(snapRematch.whiteRemainingSeconds, 300);
+    assert.equal(snapRematch.blackRemainingSeconds, 300);
+    assert.equal(snapRematch.moveRemainingSeconds, 15);
+  });
+
+  it('supports hostSide black and random when creating a room', async () => {
+    const blackRes = await fetch(`${baseUrl}/api/rooms`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ playerName: 'HostBlack', hostSide: 'black' })
+    });
+    assert.equal(blackRes.status, 201);
+    const blackRoom = await blackRes.json();
+    assert.equal(blackRoom.localSide, 'black');
+    assert.equal(blackRoom.whiteName, null);
+    assert.equal(blackRoom.blackName, 'HostBlack');
+    assert.equal(blackRoom.status, 'waiting');
+    assert.ok(blackRoom.playerToken);
+
+    const joinRes = await fetch(`${baseUrl}/api/rooms/${blackRoom.code}/join`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ playerName: 'GuestWhite' })
+    });
+    assert.equal(joinRes.status, 200);
+    const joinedRoom = await joinRes.json();
+    assert.equal(joinedRoom.localSide, 'white');
+    assert.equal(joinedRoom.whiteName, 'GuestWhite');
+    assert.equal(joinedRoom.blackName, 'HostBlack');
+    assert.equal(joinedRoom.status, 'playing');
+    assert.ok(joinedRoom.playerToken);
+
+    const randomRes = await fetch(`${baseUrl}/api/rooms`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ playerName: 'HostRandom', hostSide: 'random' })
+    });
+    assert.equal(randomRes.status, 201);
+    const randomRoom = await randomRes.json();
+    assert.ok(randomRoom.localSide === 'white' || randomRoom.localSide === 'black');
+    assert.equal(randomRoom.status, 'waiting');
   });
 });

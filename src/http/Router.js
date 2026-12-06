@@ -1,5 +1,8 @@
 import { Room, RoomError, generateRoomCode, normalizeRoomCode } from '../domain/Room.js';
 
+const ALLOWED_GAME_TIMES = new Set([0, 180, 300, 600, 900, 1800]);
+const ALLOWED_MOVE_TIMEOUTS = new Set([0, 15, 30, 60, 90, 120]);
+
 export class Router {
   #roomStore;
   #wsHub;
@@ -63,6 +66,19 @@ export class Router {
         }
 
         const body = await this.#readJsonBody(req);
+        const gameTimeSeconds = this.#parseAllowedOption(
+          body.gameTimeSeconds,
+          ALLOWED_GAME_TIMES,
+          this.#config.initialClockSeconds ?? 600,
+          'Tổng thời gian mỗi bên không hợp lệ.'
+        );
+        const moveTimeoutSeconds = this.#parseAllowedOption(
+          body.moveTimeoutSeconds,
+          ALLOWED_MOVE_TIMEOUTS,
+          60,
+          'Thời gian mỗi nước không hợp lệ.'
+        );
+
         let code = generateRoomCode();
         let attempts = 0;
         while (this.#roomStore.has(code) && attempts < 10) {
@@ -73,18 +89,26 @@ export class Router {
           throw new RoomError('CODE_GENERATION_FAILED', 'Không thể tạo mã phòng mới.', 500);
         }
 
+        const hostSide = body.hostSide;
+        const resolvedHostSide = hostSide === 'random'
+          ? (Math.random() < 0.5 ? 'white' : 'black')
+          : (hostSide === 'black' ? 'black' : 'white');
+
         const room = new Room({
           code,
-          whiteName: body.playerName,
-          initialClockSeconds: this.#config.initialClockSeconds,
+          hostName: body.playerName,
+          hostSide: resolvedHostSide,
+          gameTimeSeconds,
+          moveTimeoutSeconds,
           maxChatMessages: this.#config.maxChatMessages
         });
         this.#roomStore.set(code, room);
 
+        const hostToken = resolvedHostSide === 'white' ? room.whiteToken : room.blackToken;
         this.#sendJson(res, 201, {
-          ...room.toPublicJSON('white'),
-          playerToken: room.whiteToken,
-          localSide: 'white'
+          ...room.toPublicJSON(resolvedHostSide),
+          playerToken: hostToken,
+          localSide: resolvedHostSide
         });
         return;
       }
@@ -119,7 +143,7 @@ export class Router {
           const { side, token } = room.join(body.playerName);
           this.#wsHub.broadcastRoomState(room, 'player_joined', {
             joinedSide: side,
-            playerName: room.blackName
+            playerName: room.nameForSide(side)
           });
           this.#sendJson(res, 200, {
             ...room.toPublicJSON(side),
@@ -204,6 +228,17 @@ export class Router {
         this.#rateMap.delete(ip);
       }
     }
+  }
+
+  #parseAllowedOption(raw, allowedSet, defaultValue, errorMessage) {
+    if (raw === undefined || raw === null) {
+      return defaultValue;
+    }
+    const num = Number(raw);
+    if (!Number.isInteger(num) || !allowedSet.has(num)) {
+      throw new RoomError('INVALID_TIME_CONTROL', errorMessage, 400);
+    }
+    return num;
   }
 
   #checkRateLimit(ip) {
