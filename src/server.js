@@ -23,6 +23,9 @@ export function createChessServer(configOverrides = {}) {
   const sweepTimer = setInterval(() => {
     const now = Date.now();
     for (const room of roomStore.values()) {
+      if (room.syncCountdown(now)) {
+        wsHub.broadcastRoomState(room, 'countdown_finished');
+      }
       if (room.checkTimeout(now)) {
         wsHub.broadcastRoomState(room, 'game_over', { outcome: room.outcome });
       }

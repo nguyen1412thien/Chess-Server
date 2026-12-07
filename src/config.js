@@ -12,7 +12,7 @@ export function loadConfig(overrides = {}) {
     maxRooms: parseIntEnv('MAX_ROOMS', 500),
     roomIdleTtlMs: parseIntEnv('ROOM_IDLE_TTL_MS', 30 * 60 * 1000),
     roomWaitingTtlMs: parseIntEnv('ROOM_WAITING_TTL_MS', 15 * 60 * 1000),
-    sweepIntervalMs: parseIntEnv('SWEEP_INTERVAL_MS', 1000),
+    sweepIntervalMs: parseIntEnv('SWEEP_INTERVAL_MS', 250),
     heartbeatIntervalMs: parseIntEnv('HEARTBEAT_INTERVAL_MS', 25_000),
     maxPayloadBytes: parseIntEnv('MAX_PAYLOAD_BYTES', 16_384),
     rateLimitWindowMs: parseIntEnv('RATE_LIMIT_WINDOW_MS', 60_000),
@@ -21,6 +21,7 @@ export function loadConfig(overrides = {}) {
     wsRateLimitMaxMessages: parseIntEnv('WS_RATE_LIMIT_MAX_MESSAGES', 60),
     initialClockSeconds: parseIntEnv('INITIAL_CLOCK_SECONDS', 600),
     maxChatMessages: parseIntEnv('MAX_CHAT_MESSAGES', 100),
+    countdownDurationMs: parseIntEnv('COUNTDOWN_DURATION_MS', 5000),
     ...overrides
   };
 }

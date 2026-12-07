@@ -54,6 +54,7 @@ export class Room {
     moveTimeoutSeconds = 60,
     initialClockSeconds = 600,
     maxChatMessages = 100,
+    countdownDurationMs = 5000,
     now = Date.now()
   }) {
     this.id = crypto.randomUUID();
@@ -80,6 +81,8 @@ export class Room {
     this.whiteRemainingMs = this.initialClockMs;
     this.blackRemainingMs = this.initialClockMs;
     this.turnStartedAtMs = null;
+    this.countdownDurationMs = Math.max(0, Number(countdownDurationMs) || 0);
+    this.countdownEndsAtMs = null;
 
     this.maxChatMessages = maxChatMessages;
     this.chess = new Chess();
@@ -99,7 +102,30 @@ export class Room {
   get status() {
     if (this.outcome) return 'finished';
     if (!this.whiteName || !this.blackName) return 'waiting';
+    if (this.countdownEndsAtMs !== null) return 'countdown';
     return 'playing';
+  }
+
+  startMatchOrCountdown(now = Date.now()) {
+    if (this.countdownDurationMs > 0) {
+      this.countdownEndsAtMs = now + this.countdownDurationMs;
+      this.turnStartedAtMs = null;
+    } else {
+      this.countdownEndsAtMs = null;
+      this.turnStartedAtMs = now;
+    }
+  }
+
+  syncCountdown(now = Date.now()) {
+    if (this.countdownEndsAtMs !== null && now >= this.countdownEndsAtMs) {
+      const startedAt = this.countdownEndsAtMs;
+      this.countdownEndsAtMs = null;
+      if (!this.outcome && this.whiteName && this.blackName) {
+        this.turnStartedAtMs = startedAt;
+      }
+      return true;
+    }
+    return false;
   }
 
   sideForToken(token) {
@@ -130,7 +156,7 @@ export class Room {
       joinedSide = 'black';
       joinedToken = this.blackToken;
     }
-    this.turnStartedAtMs = now;
+    this.startMatchOrCountdown(now);
     this.lastActivityAtMs = now;
     return {
       side: joinedSide,
@@ -177,6 +203,7 @@ export class Room {
    * Returns true if the game just ended due to timeout.
    */
   checkTimeout(now = Date.now()) {
+    this.syncCountdown(now);
     if (this.status !== 'playing' || this.turnStartedAtMs === null) {
       return false;
     }
@@ -224,8 +251,12 @@ export class Room {
     if (!side) {
       throw new RoomError('UNAUTHORIZED', 'Token người chơi không hợp lệ.', 403);
     }
-    if (!this.blackName) {
+    this.syncCountdown(now);
+    if (!this.whiteName || !this.blackName) {
       throw new RoomError('WAITING_OPPONENT', 'Đang chờ đối thủ vào phòng.', 409);
+    }
+    if (this.countdownEndsAtMs !== null && now < this.countdownEndsAtMs) {
+      throw new RoomError('COUNTDOWN_ACTIVE', 'Trận đấu sắp bắt đầu, vui lòng chờ hết đếm ngược.', 409);
     }
     if (this.outcome) {
       throw new RoomError('GAME_OVER', 'Ván đấu đã kết thúc.', 409);
@@ -385,7 +416,7 @@ export class Room {
       this.rematchOffer = null;
       this.whiteRemainingMs = this.initialClockMs;
       this.blackRemainingMs = this.initialClockMs;
-      this.turnStartedAtMs = now;
+      this.startMatchOrCountdown(now);
 
       return { status: 'accepted', rematchOffer: null, restarted: true, swapped: shouldSwap };
     }
@@ -429,7 +460,11 @@ export class Room {
   }
 
   toPublicJSON(forSide = null, now = Date.now()) {
+    this.syncCountdown(now);
     const clock = this.getClockSnapshot(now);
+    const countdownRemainingSeconds = this.countdownEndsAtMs !== null
+      ? Math.max(0, Math.ceil((this.countdownEndsAtMs - now) / 1000))
+      : null;
     const payload = {
       id: this.id,
       code: this.code,
@@ -449,6 +484,8 @@ export class Room {
       blackRemainingSeconds: clock.blackRemainingSeconds,
       moveRemainingSeconds: clock.moveRemainingSeconds,
       turnStartedAtMs: this.turnStartedAtMs,
+      countdownEndsAtMs: this.countdownEndsAtMs,
+      countdownRemainingSeconds,
       serverTimeMs: now,
       chat: this.chat
     };

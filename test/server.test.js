@@ -53,7 +53,8 @@ describe('Chess-Server E2E', () => {
     instance = createChessServer({
       port: 0,
       sweepIntervalMs: 100,
-      heartbeatIntervalMs: 5000
+      heartbeatIntervalMs: 5000,
+      countdownDurationMs: 0
     });
     await new Promise((resolve) => {
       instance.server.listen(0, '127.0.0.1', resolve);
@@ -291,6 +292,7 @@ describe('Chess-Server E2E', () => {
       whiteName: 'W',
       gameTimeSeconds: 300,
       moveTimeoutSeconds: 15,
+      countdownDurationMs: 0,
       now: t0
     });
     const { token: blackToken } = room.join('B', t0);
@@ -351,5 +353,75 @@ describe('Chess-Server E2E', () => {
     const randomRoom = await randomRes.json();
     assert.ok(randomRoom.localSide === 'white' || randomRoom.localSide === 'black');
     assert.equal(randomRoom.status, 'waiting');
+  });
+
+  it('enforces synchronized 5-second countdown before allowing moves', async () => {
+    const countdownServer = createChessServer({
+      port: 0,
+      countdownDurationMs: 600,
+      sweepIntervalMs: 50,
+      heartbeatIntervalMs: 5000
+    });
+    await new Promise((resolve) => {
+      countdownServer.server.listen(0, '127.0.0.1', resolve);
+    });
+    const addr = countdownServer.server.address();
+    const cdBaseUrl = `http://127.0.0.1:${addr.port}`;
+    const cdWsBaseUrl = `ws://127.0.0.1:${addr.port}`;
+
+    let wsWhite;
+    try {
+      const createRes = await fetch(`${cdBaseUrl}/api/rooms`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ playerName: 'WhitePlayer', hostSide: 'white' })
+      });
+      assert.equal(createRes.status, 201);
+      const created = await createRes.json();
+
+      wsWhite = await connectWs(`${cdWsBaseUrl}/ws/rooms/${created.code}?token=${created.playerToken}`);
+      await wsWhite.nextMessage((m) => m.type === 'room_state');
+
+      const joinRes = await fetch(`${cdBaseUrl}/api/rooms/${created.code}/join`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ playerName: 'BlackPlayer' })
+      });
+      assert.equal(joinRes.status, 200);
+      const joined = await joinRes.json();
+      assert.equal(joined.status, 'countdown');
+      assert.ok(joined.countdownRemainingSeconds >= 1);
+      assert.equal(joined.turnStartedAtMs, null);
+
+      const earlyMoveRes = await fetch(`${cdBaseUrl}/api/rooms/${created.code}/moves`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-player-token': created.playerToken
+        },
+        body: JSON.stringify({ uci: 'e2e4' })
+      });
+      assert.equal(earlyMoveRes.status, 409);
+      const earlyErr = await earlyMoveRes.json();
+      assert.equal(earlyErr.error, 'COUNTDOWN_ACTIVE');
+
+      const finishedMsg = await wsWhite.nextMessage((m) => m.type === 'countdown_finished', 3000);
+      assert.equal(finishedMsg.room.status, 'playing');
+      assert.equal(finishedMsg.room.countdownEndsAtMs, null);
+      assert.notEqual(finishedMsg.room.turnStartedAtMs, null);
+
+      const okMoveRes = await fetch(`${cdBaseUrl}/api/rooms/${created.code}/moves`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-player-token': created.playerToken
+        },
+        body: JSON.stringify({ uci: 'e2e4' })
+      });
+      assert.equal(okMoveRes.status, 200);
+    } finally {
+      if (wsWhite) wsWhite.close();
+      await countdownServer.shutdown();
+    }
   });
 });

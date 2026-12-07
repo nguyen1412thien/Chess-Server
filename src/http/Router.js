@@ -100,7 +100,8 @@ export class Router {
           hostSide: resolvedHostSide,
           gameTimeSeconds,
           moveTimeoutSeconds,
-          maxChatMessages: this.#config.maxChatMessages
+          maxChatMessages: this.#config.maxChatMessages,
+          countdownDurationMs: this.#config.countdownDurationMs
         });
         this.#roomStore.set(code, room);
 
@@ -124,7 +125,10 @@ export class Router {
           throw new RoomError('ROOM_NOT_FOUND', 'Không tìm thấy phòng với mã này.', 404);
         }
 
-        // Sync lazy timeout before reading or mutating
+        // Sync lazy countdown & timeout before reading or mutating
+        if (room.syncCountdown()) {
+          this.#wsHub.broadcastRoomState(room, 'countdown_finished');
+        }
         if (room.checkTimeout()) {
           this.#wsHub.broadcastRoomState(room, 'game_over', { outcome: room.outcome });
         }
